@@ -365,9 +365,13 @@ def is_there_sigmav(mol, SEAs, paxis):
                     axes.append(n)
     if len(axes) < 1:
         if mol_is_planar(mol):
-            return True, planar_mol_axis(mol)
-        else:
-            return False, None
+            # The molecular plane is a sigma_v only if it contains paxis; a plane perpendicular
+            # to paxis is a sigma_h. (Can happen at the tolerance boundary, where the molecule
+            # counts as planar but reflecting through its plane moves atoms by more than tol.)
+            normal = planar_mol_axis(mol)
+            if np.isclose(np.dot(normal, paxis), 0.0, atol=mol.tol):
+                return True, normal
+        return False, None
     unique_axes = [axes[0]]
     for i in axes:
         check = True
