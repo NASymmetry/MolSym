@@ -33,7 +33,6 @@ class SALCs():
         self.fxn_set = fxn_set
         self.irreps = symtext.irreps
         self.salcs = []
-        self.remove_complex = False
 
     def __getitem__(self, salc_idx):
         return self.salcs[salc_idx]
@@ -127,7 +126,7 @@ class SALCs():
 
         :rtype: NumPy array of shape (n functions, n SALCs)
         """
-        if self.symtext.complex and not self.remove_complex:
+        if self.symtext.complex:
             btm = np.zeros((len(self.fxn_set), len(self)), dtype=np.complex128)
         else:
             btm = np.zeros((len(self.fxn_set), len(self)))
@@ -143,21 +142,7 @@ class SALCs():
         :type salc2: molsym.SALC
         :rtype: bool
         """
-        if self.symtext.complex and ("(1)" in salc1.irrep.symbol or "(2)" in salc1.irrep.symbol):
-            if "(1)" in salc1.irrep.symbol:
-                if "(2)" in salc2.irrep.symbol:
-                    chk1 = salc1.irrep.symbol.replace("(1)", "") == salc2.irrep.symbol.replace("(2)", "")
-                else:
-                    chk1 = False
-            elif "(2)" in salc1.irrep.symbol:
-                if "(1)" in salc2.irrep.symbol:
-                    chk1 = salc1.irrep.symbol.replace("(2)", "") == salc2.irrep.symbol.replace("(1)", "")
-                else:
-                    chk1 = False
-            else:
-                chk1 = False
-        else:
-            chk1 = salc1.irrep.symbol == salc2.irrep.symbol
+        chk1 = salc1.irrep.symbol == salc2.irrep.symbol
         chk2 = salc1.bfxn == salc2.bfxn
         chk3 = salc1.j == salc2.j
         return chk1 and chk2 and chk3
@@ -210,28 +195,33 @@ class SALCs():
             for Bidx, salc_idx in enumerate(pfxn_set):
                 self.salcs[salcs_in_this_irrep[salc_idx]].coeffs = Bi_trans[:, Bidx] / np.linalg.norm(Bi_trans[:, Bidx])
 
-    def _orthogonalize_complex_conjugate_pairs(self):
+    def _gram_schmidt_complex_pair_block(self, salcs_in_this_irrep):
         """
-        Orthogonalize complex-conjugate-paired irreps (e.g. E(1)'/E(2)')
-        before remove_complexity splits them into real and imaginary parts.
+        Gram-Schmidt orthogonalize the SALCs of a real irrep joined from a complex-conjugate
+        pair, sorted into blocks (partner 0 of every copy, then partner 1 in the same order).
+
+        Copy a's partners are u_a = sqrt(2) Re z_a and v_a = sqrt(2) Im z_a of a SALC z_a of the
+        complex irrep (X(2), see join_complex_pairs), so they are orthogonalized together by
+        orthogonalizing the z_a. Orthogonalizing the u_a alone and carrying the v_a along, as
+        _gram_schmidt_partner_block does for other degenerate irreps, would leave u_a.v_b nonzero.
+
+        :type salcs_in_this_irrep: List[int]
         """
-        handled = set()
-        for irrep_idx, irrep in enumerate(self.irreps):
-            if irrep_idx in handled or irrep.d != 1 or "(1)" not in irrep.symbol:
-                continue
-            partner_symbol = irrep.symbol.replace("(1)", "(2)")
-            partner_idx = next((i for i, ir in enumerate(self.irreps) if ir.symbol == partner_symbol), None)
-            if partner_idx is None:
-                continue
-            primary_idxs = self.salcs_by_irrep[irrep_idx]
-            partner_idxs = self.salcs_by_irrep[partner_idx]
-            matched_partner = [next((p for p in partner_idxs if self.ispartner(self.salcs[k], self.salcs[p])), None)
-                                for k in primary_idxs]
-            if None in matched_partner or len(matched_partner) != len(partner_idxs):
-                continue
-            self._gram_schmidt_partner_block(primary_idxs + matched_partner, n_pf_sets=len(primary_idxs), d=2)
-            handled.add(irrep_idx)
-            handled.add(partner_idx)
+        m = len(salcs_in_this_irrep) // 2
+        block = [self.salcs[k] for k in salcs_in_this_irrep]
+        if [s.i for s in block] != [0] * m + [1] * m or [s.bfxn for s in block[:m]] != [s.bfxn for s in block[m:]]:
+            raise RuntimeError(
+                f"SALCs of {block[0].irrep.symbol} are not in matched partner pairs "
+                f"(partners {[s.i for s in block]}, basis functions {[s.bfxn for s in block]})")
+        B = self.basis_transformation_matrix[:, salcs_in_this_irrep]
+        Z = (B[:, :m] + 1j * B[:, m:]) / np.sqrt(2)
+        for col in range(m):
+            for gs_idx in range(col):
+                Z[:, col] -= np.vdot(Z[:, gs_idx], Z[:, col]) * Z[:, gs_idx]
+            Z[:, col] /= np.linalg.norm(Z[:, col])
+        for a in range(m):
+            self.salcs[salcs_in_this_irrep[a]].coeffs = np.sqrt(2) * Z[:, a].real
+            self.salcs[salcs_in_this_irrep[m + a]].coeffs = np.sqrt(2) * Z[:, a].imag
 
     def _warn_if_not_orthogonal(self):
         """
@@ -252,29 +242,12 @@ class SALCs():
                     "will be used as a change-of-basis (e.g. transforming a Hessian)."
                 )
 
-    def finish_building(self, orthogonalize=False, remove_complexity=False):
+    def finish_building(self, orthogonalize=False):
         """
-            Remove complexities if seperably degenerate.
             If doing Eckart projection, reorthogonalize SALCs.
 
             :type orthogonalize: bool
-            :type remove_complexity: bool
         """
-        if remove_complexity and orthogonalize:
-            self._orthogonalize_complex_conjugate_pairs()
-        if remove_complexity: # TODO: Have symtext for groups with reduced complexity, handling irreps such as E2_1g, E2_2g ---> E2g
-            self.remove_complex = True
-            pfxns = self.sort_partner_functions()
-            for pf in pfxns:
-                if len(pf) == 2:
-                    nf = 1/np.sqrt(2.0) # This may affect salc.gamma as well!!!
-                    s1_save = self.salcs[pf[0]].coeffs
-                    self.salcs[pf[0]].coeffs = nf*(self.salcs[pf[0]].coeffs + self.salcs[pf[1]].coeffs)
-                    self.salcs[pf[1]].coeffs = nf*(s1_save - self.salcs[pf[1]].coeffs)/1.0j
-            for s in self.salcs:
-                if not np.isclose(np.max(np.abs(np.imag(s.coeffs))), 0):
-                    raise Exception("Remove complexity procedure unable to remove imaginary components of SALCs")
-                s.coeffs = np.real(s.coeffs)
         if orthogonalize:
             np.set_printoptions(suppress=True, precision=5, linewidth=1500)
             self.sort_to("blocks")
@@ -288,6 +261,8 @@ class SALCs():
                         B[:,col] /= np.linalg.norm(B[:,col])
                     for idx, salc in enumerate(self.salcs_by_irrep[irrep_idx]):
                         self.salcs[salc].coeffs = B[:,idx]
+                elif irrep.complex_pair:
+                    self._gram_schmidt_complex_pair_block(self.salcs_by_irrep[irrep_idx])
                 else:
                     salcs_in_this_irrep = self.salcs_by_irrep[irrep_idx]
                     n_pf_sets = round(len(salcs_in_this_irrep) / irrep.d)

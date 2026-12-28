@@ -130,9 +130,9 @@ fns = ["C1", "water", "ammonia", "methane", "benzene"]
 pgs = ["C1", "C2v", "C3v", "Td", "D6h"]
 mol_test_set = [(["H", "C", "N", "O"], np.array([[-0.52729414,-0.61531157,-0.70283540],[1.36243199,-0.61531157,-0.70283540],
                                                   [-0.52729414, 1.27441455,-0.70283540],[-0.52729414,-0.61531157, 1.18689073]])),
-                (['O', 'H', 'H'], np.array([[0, 0, 0.128200553],[0, -1.47972489, -1.01731791],[0,  1.47972489, -1.01731791]])),
-                (['N', 'H', 'H', 'H'], np.array([[0, 0, 0.131258858],[-0.881225646, -1.52632759, -0.607918852],
-                                                 [-0.881225646,  1.52632759, -0.607918852],[ 1.76245129, 0, -0.607918852]])),
+                (['O', 'H', 'H'], np.array([[0, 0, -0.128200553],[0, -1.47972489, 1.01731791],[0,  1.47972489, 1.01731791]])),
+                (['N', 'H', 'H', 'H'], np.array([[0, 0, 0.131258858],[ 0.881225646,  1.52632759, -0.607918852],
+                                                 [ 0.881225646, -1.52632759, -0.607918852],[-1.76245129, 0, -0.607918852]])),
                 (['C', 'H', 'H', 'H', 'H'], np.array([[0, 0, 0],[ 1.18465230, -1.18465230,  1.18465230],[-1.18465230,  1.18465230,  1.18465230],
                                                       [ 1.18465230,  1.18465230, -1.18465230],[-1.18465230, -1.18465230, -1.18465230]])),
                 (['C', 'C', 'C', 'C', 'C', 'C', 'H', 'H', 'H', 'H', 'H', 'H'], 
@@ -245,7 +245,8 @@ subgroup_atom_map_test_set = [
      [11,  9,  7]],
     None
 ]
-subgroup_complex_test_set = [False, False, True, None]
+# Whether the subgroup has an irrep joined from a complex-conjugate pair (C3 does)
+subgroup_complex_pair_test_set = [False, False, True, None]
 subgroup_order_test_set = [2,12,3,None]
 
 @pytest.mark.parametrize("i", [i for i in range(len(subgroup_fns))])
@@ -259,7 +260,8 @@ def test_Symtext_subgroup_symtext(i):
         symtext = symtext.subgroup_symtext(subgroup_pgs[i])
         assert symtext.pg.str == subgroup_pgs[i]
         assert (symtext.atom_map == subgroup_atom_map_test_set[i]).all()
-        assert subgroup_complex_test_set[i] == symtext.complex
+        assert subgroup_complex_pair_test_set[i] == any(irrep.complex_pair for irrep in symtext.irreps)
+        assert not symtext.complex  # its irreps are real by default
         assert subgroup_order_test_set[i] == symtext.order
     except Exception:
         assert i == 3 # This being the test case that should fail

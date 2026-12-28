@@ -3,26 +3,28 @@ import re
 from molsym.molecule import Molecule
 from molsym import find_point_group
 from .point_group import PointGroup
-from .general_irrep_mats import pg_to_symels
-from .symtext_helper import get_atom_mapping, rotate_mol_to_symels, get_linear_atom_mapping, get_class_name
+from .general_irrep_mats import pg_to_symels, join_complex_pairs
+from .symtext_helper import get_atom_mapping, rotate_mol_to_symels, get_linear_atom_mapping, get_class_name, canonical_frame_axes, symel_from_matrix, same_operations
 from .multiplication_table import build_mult_table, subgroup_by_name, subgroup_axes, multiply, inverse
 class Symtext():
     """
     Fundamental object of MolSym, holds most of the symmetry information of the molecule.
+
+    Some point groups (C3, C3h, S4, T, Th, ...) have pairs of complex-conjugate irreps, such
+    as E(1)' and E(2)' of C3h. By default each pair is joined into one real 2D irrep (E'),
+    so the irreps, their matrices, the character table and every SALC are real. With
+    complex_irreps=True the pairs are kept, and SALCs of them are complex.
     """
-    def __init__(self, mol, rotate_to_std, reverse_rotate, pg, symels, atom_map, mult_table, irreps, irrep_mats) -> None:
+    def __init__(self, mol, rotate_to_std, reverse_rotate, pg, symels, atom_map, mult_table, irreps, irrep_mats, complex_irreps=False) -> None:
         self.mol = mol
         self.rotate_to_std = rotate_to_std
         self.reverse_rotate = reverse_rotate
         self.pg = pg
-        self.complex = False
-        if self.pg.family == "C" and self.pg.n and self.pg.n > 2:
-            if self.pg.subfamily is None or self.pg.subfamily == "h":
-                self.complex = True
-        elif self.pg.family == "S":
-            self.complex = True
-        elif self.pg.str in ["T", "Th"]:
-            self.complex = True
+        self.complex_irreps = complex_irreps
+        if not complex_irreps and irreps:
+            irreps, irrep_mats = join_complex_pairs(irreps, irrep_mats)
+        # True when some irreps are complex, which needs complex_irreps and a group that has them
+        self.complex = any(irrep.sub_idx is not None for irrep in irreps)
         self.symels = symels
         self.atom_map = atom_map
         self.mult_table = mult_table
@@ -85,32 +87,39 @@ class Symtext():
         return build_nonstandard_symtext(symtext, max_degree=max_degree)
 
     @classmethod
-    def from_molecule(cls, mol):
+    def from_molecule(cls, mol, complex_irreps=False):
         """
         Class method for creating a Symtext from a molsym.Molecule
 
         :type mol: molsym.Molecule
+        :param complex_irreps: Keep complex-conjugate pairs of irreps (E(1), E(2)) instead of
+            joining each into a real 2D irrep (E).
+        :type complex_irreps: bool
         :rtype: molsym.Symtext
         """
         mol.translate(mol.find_com())
         pg_str, (paxis, saxis) = find_point_group(mol)
         pg = PointGroup.from_string(pg_str)
+        # Round-off must not flip the standard frame, or SALCs would change sign with it
+        paxis, saxis = canonical_frame_axes(pg, paxis, saxis, mol.tol)
         # Return transformation matrix so properties can be rotated to original configuration
         mol, reverse_rotate, rotate_to_std = rotate_mol_to_symels(mol, paxis, saxis)
         symels, irreps, irrep_mats = pg_to_symels(pg.str)
         if pg.is_linear:
             atom_map = get_linear_atom_mapping(mol, pg)
-            return Symtext(mol, rotate_to_std, reverse_rotate, pg, symels, atom_map, None, irreps, irrep_mats)
+            return Symtext(mol, rotate_to_std, reverse_rotate, pg, symels, atom_map, None, irreps, irrep_mats, complex_irreps)
         atom_map = get_atom_mapping(mol, symels)
         mult_table = build_mult_table(symels)
-        return Symtext(mol, rotate_to_std, reverse_rotate, pg, symels, atom_map, mult_table, irreps, irrep_mats)
+        return Symtext(mol, rotate_to_std, reverse_rotate, pg, symels, atom_map, mult_table, irreps, irrep_mats, complex_irreps)
 
     @classmethod
-    def from_file(cls, fn):
+    def from_file(cls, fn, complex_irreps=False):
         """
         Class method for creating a Symtext from a *.xyz file.
 
         :type fn: str
+        :param complex_irreps: As for from_molecule.
+        :type complex_irreps: bool
         :rtype: molsym.Symtext
         """
         import qcelemental as qcel
@@ -118,7 +127,7 @@ class Symtext():
             strang = lfn.read()
         schema = qcel.models.v2.Molecule.from_data(strang).model_dump()
         mol = Molecule.from_schema(schema)
-        return cls.from_molecule(mol)
+        return cls.from_molecule(mol, complex_irreps)
     
     def get_character_table(self):
         """
@@ -213,10 +222,13 @@ class Symtext():
                 class_chars[class_idx] = np.mean(rrep_characters[inds])
     
         for irrep_idx, irrep in enumerate(self.irreps):
+            chi = self.character_table[irrep_idx, :]
             p = np.multiply(class_chars, self.class_orders)
-            p = np.multiply(p, np.conj(self.character_table[irrep_idx, :]))
-            out[irrep_idx] = round((p.sum() / self.order).real)
-    
+            p = np.multiply(p, np.conj(chi))
+            # <chi, chi> is 1, or 2 for a real irrep joined from a complex-conjugate pair
+            norm = np.multiply(self.class_orders, np.abs(chi)**2).sum() / self.order
+            out[irrep_idx] = round((p.sum() / self.order).real / norm)
+
         return out
 
 
@@ -261,6 +273,13 @@ class Symtext():
         for d, dip in enumerate(dip_xyz):
             for irrep in self.irreps:
                 proj_dipole = self.proj_on_dipole(dip, irrep)
+                if irrep.complex_pair:
+                    # Here P_00 = P_11 projects onto the whole irrep, so it cannot tell the
+                    # partners apart: the first component in the irrep is partner 0, the next partner 1
+                    if d not in assignments and np.isclose(1, proj_dipole[0, 0][d], atol=self.mol.tol):
+                        assignments.append(d)
+                        dipole_assignments_by_irrep[irrep.symbol].append((d, len(dipole_assignments_by_irrep[irrep.symbol])))
+                    continue
                 for xyz in range(0, 3):
                    if xyz in assignments:
                        continue
@@ -313,19 +332,33 @@ class Symtext():
         elif self.pg.family == "I":
             return 60
 
-    def subgroup_symtext(self, subgroup_str):
+    def subgroup_symtext(self, subgroup_str, operations=None):
         """
         Build a new Symtext for the specified subgroup from the parent Symtext.
 
+        A group can have several subgroups with the same name: C2v has two Cs subgroups,
+        one for each mirror plane. Without operations, one of them is chosen. To say which,
+        give the Cartesian matrices of the subgroup's symmetry operations.
+
         :param subgroup_str: Schoenflies symbol of desired subgroup.
+        :param operations: 3x3 matrices of the subgroup's symmetry operations, in the frame
+            of the molecule this Symtext was built from (the identity may be left out).
+            They must be symmetry operations of the molecule and form a group named subgroup_str.
         :type subgroup_str: str
+        :type operations: Iterable of NumPy arrays of shape (3,3), optional
         :rtype: molsym.Symtext
         """
         subgroup = PointGroup.from_string(subgroup_str)
         subgroup_symels, subgroup_irreps, subgroup_irrep_mats = pg_to_symels(subgroup.str)
         mult_table = build_mult_table(subgroup_symels)
-        if self.pg.is_linear:
+        if operations is not None:
+            operations = self.operations_in_own_frame(operations)
+            sgp = [symel_from_matrix(R, self.mol.tol) for R in operations]
+            paxis, saxis = canonical_frame_axes(subgroup, *subgroup_axes(subgroup.str, sgp), self.mol.tol)
+        elif self.pg.is_linear:
             paxis, saxis = self.linear_subgroup_axes(subgroup)
+        elif self.pg.family == "K":
+            paxis, saxis = self.atom_subgroup_axes(subgroup)
         else:
             isomorphism = subgroup_by_name(self.symels, self.mult_table, subgroup.str)
             if isomorphism is None:
@@ -333,6 +366,10 @@ class Symtext():
             sgp = [self.symels[i[1]] for i in isomorphism]
             paxis, saxis = subgroup_axes(subgroup.str, sgp)
         new_mol, reverse_rotate, rotate_to_std = rotate_mol_to_symels(self.mol, paxis, saxis)
+        if operations is not None:
+            built = [reverse_rotate @ np.asarray(s.rrep, dtype=float) @ rotate_to_std for s in subgroup_symels]
+            if not same_operations(built, operations, self.mol.tol):
+                raise ValueError(f"The operations given do not form a {subgroup.str} group")
         if not self.is_nonstandard:
             # self.mol is already in self's standard frame, so the way back to the
             # original frame passes through self's own rotation as well.
@@ -340,8 +377,44 @@ class Symtext():
             rotate_to_std = rotate_to_std @ self.rotate_to_std
         new_mol.tol = self.mol.tol
         atom_map = get_atom_mapping(new_mol, subgroup_symels)
-        return Symtext(new_mol, rotate_to_std, reverse_rotate, subgroup, subgroup_symels, atom_map, mult_table, subgroup_irreps, subgroup_irrep_mats)
+        return Symtext(new_mol, rotate_to_std, reverse_rotate, subgroup, subgroup_symels, atom_map, mult_table, subgroup_irreps, subgroup_irrep_mats, self.complex_irreps)
     
+    def operations_in_own_frame(self, operations):
+        """
+        Cartesian symmetry operations given in the frame of the molecule this Symtext was
+        built from, in the frame of self.mol instead. Duplicates are dropped and the identity
+        is added if it is missing.
+
+        :type operations: Iterable of NumPy arrays of shape (3,3)
+        :rtype: List[NumPy array of shape (3,3)]
+        """
+        ops = [np.asarray(R, dtype=float).reshape(3, 3) for R in operations]
+        if not self.is_nonstandard:
+            Q = np.asarray(self.rotate_to_std, dtype=float)
+            ops = [Q @ R @ Q.T for R in ops]
+        out = [np.eye(3)]
+        for R in ops:
+            if not any(np.allclose(R, S, atol=self.mol.tol) for S in out):
+                out.append(R)
+        return out
+
+    def atom_subgroup_axes(self, subgroup):
+        """
+        Primary and secondary axes for a subgroup of Kh (a single atom).
+
+        Every point group leaves an atom at the origin in place, so any orientation of the
+        subgroup works; its z and x axes are taken along those of the atom's frame.
+
+        :type subgroup: molsym.symtext.point_group.PointGroup
+        :return: Primary and secondary axes
+        :rtype: (NumPy array of shape (3,), NumPy array of shape (3,))
+        """
+        if subgroup.is_linear or subgroup.family == "K":
+            raise ValueError(f"Only finite subgroups of Kh are supported, not {subgroup.str}")
+        if subgroup.str in ("C1", "Ci"):
+            return np.zeros(3), np.zeros(3)
+        return np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])
+
     def linear_subgroup_axes(self, subgroup):
         """
         Primary and secondary axes for a finite subgroup of a linear point group.

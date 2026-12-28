@@ -147,6 +147,91 @@ def cn_class_map(class_map, n, idx_offset, cls_offset):
     return class_map
 """
     
+def canonical_axis_sign(axis, tol):
+    """
+    Sign convention for a symmetry axis: the first component larger than tol in magnitude is positive.
+
+    :type axis: NumPy array of shape (3,)
+    :type tol: float
+    :rtype: NumPy array of shape (3,)
+    """
+    axis = np.asarray(axis, dtype=float)
+    for c in axis:
+        if abs(c) > tol:
+            return axis if c > 0 else -axis
+    return axis
+
+def canonical_frame_axes(pg, paxis, saxis, tol):
+    """
+    Fix the signs of the primary and secondary axes found for a molecule, so that
+    geometries differing only by round-off get the same standard frame.
+
+    Axes taken from eigenvectors or atom positions have arbitrary signs, which round-off
+    can flip. Flipping paxis turns the standard frame by a half-turn about x, and flipping
+    saxis turns it by a half-turn about z. Both map the standard symmetry elements onto
+    themselves, so either frame is valid, but the elements trade places (C_n^k with
+    C_n^-k when paxis flips), which conjugates complex irreps and changes the signs of
+    SALCs. For I and Ih a half-turn about z (a C5 axis) is not a symmetry, so there
+    saxis keeps the sign it was found with.
+
+    TODO: This should match the Mulliken convention when possible!
+    
+    :type pg: molsym.symtext.point_group.PointGroup
+    :type paxis: NumPy array of shape (3,)
+    :type saxis: NumPy array of shape (3,)
+    :type tol: float
+    :return: Primary and secondary axes
+    :rtype: (NumPy array of shape (3,), NumPy array of shape (3,))
+    """
+    paxis = canonical_axis_sign(paxis, tol)
+    if pg.family != "I":
+        saxis = canonical_axis_sign(saxis, tol)
+    return paxis, np.asarray(saxis, dtype=float)
+
+def symel_from_matrix(R, tol):
+    """
+    Symmetry element for a 3x3 orthogonal matrix: E, i, sigma (vector is the plane normal),
+    C_n or S_n (vector is the axis, n the order of the operation).
+    TODO: Needs to use the new Symels, with empty fields for generation values.
+    :type R: NumPy array of shape (3,3)
+    :type tol: float
+    :rtype: molsym.Symel
+    """
+    R = np.asarray(R, dtype=float)
+    E = np.eye(3)
+    if not np.allclose(R @ R.T, E, atol=tol):
+        raise ValueError(f"Not an orthogonal matrix:\n{R}")
+    if np.allclose(R, E, atol=tol):
+        return Symel.oldSymel("E", None, R)
+    if np.allclose(R, -E, atol=tol):
+        return Symel.oldSymel("i", None, R)
+    P, order = R, 1
+    while not np.allclose(P, E, atol=tol):
+        P, order = P @ R, order + 1
+        if order > 1000:
+            raise ValueError(f"Not a symmetry operation of finite (less than 1,000) order:\n{R}")
+    w, v = np.linalg.eig(R)
+    if np.linalg.det(R) > 0:
+        return Symel.oldSymel(f"C_{order}", normalize(np.real(v[:, np.argmin(np.abs(w - 1))])), R)
+    normal = normalize(np.real(v[:, np.argmin(np.abs(w + 1))]))
+    if np.isclose(np.trace(R), 1.0, atol=tol):
+        return Symel.oldSymel("sigma", normal, R)
+    return Symel.oldSymel(f"S_{order}", normal, R)
+
+def same_operations(A, B, tol):
+    """
+    True if two lists of 3x3 matrices, each without repeats, hold the same matrices.
+    TODO: Doesn't check for repeats!
+
+    :type A: List[NumPy array of shape (3,3)]
+    :type B: List[NumPy array of shape (3,3)]
+    :type tol: float
+    :rtype: bool
+    """
+    if len(A) != len(B):
+        return False
+    return all(any(np.allclose(a, b, atol=tol) for b in B) for a in A)
+
 def rotate_mol_to_symels(mol, paxis, saxis):
     """
     Rotate molecule with symmetry defined by paxis and saxis to symmetry elements.
@@ -162,8 +247,8 @@ def rotate_mol_to_symels(mol, paxis, saxis):
         # Symmetry is C1 and paxis not defined, just return mol
         rmat = rmat_inv = np.eye(3)
         return mol, rmat, rmat_inv
-    z = paxis
-    if np.isclose(np.linalg.norm(saxis), 0.0, atol=global_tol): 
+    z = normalize(np.asarray(paxis, dtype=float))
+    if np.isclose(np.linalg.norm(saxis), 0.0, atol=global_tol):
         # Find a trial vector that works
         x = None
         for trial_vec in np.eye(3):
@@ -173,7 +258,11 @@ def rotate_mol_to_symels(mol, paxis, saxis):
                 break
         y = normalize(np.cross(z, x))
     else:
-        x = saxis
+        # Axes found separately from a slightly asymmetric geometry are not exactly perpendicular;
+        # without this, rmat would not be a rotation and the input-frame (nonstandard) irrep
+        # matrices could not be solved for (seen for Td and Th with 1e-7 noise)
+        saxis = np.asarray(saxis, dtype=float)
+        x = normalize(saxis - np.dot(saxis, z) * z)
         y = np.cross(z,x)
     rmat = np.column_stack((x,y,z)) # This matrix rotates z to paxis, etc., ...
     rmat_inv = rmat.T # ... so invert it to take paxis to z, etc.
