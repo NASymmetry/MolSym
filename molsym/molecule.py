@@ -233,18 +233,24 @@ class Molecule():
         :rtype: List[molsym.SEA]
         """
         dm = self.distance_matrix()
+        # lams = Labels and masses
+        lams = list(zip(map(str, np.atleast_1d(self.atoms)), np.atleast_1d(self.masses).tolist()))
+        unique_lams = sorted(set(lams))
+        lam_idx = np.array([unique_lams.index(k) for k in lams], dtype=int)
+        lam_masks = [lam_idx == k for k in range(len(unique_lams))]
         out = []
         for i in range(self.natoms):
             for j in range(i+1,self.natoms):
-                a_idx = np.argsort(dm[i,:])
-                b_idx = np.argsort(dm[j,:])
-                z = dm[i,a_idx] - dm[j,b_idx]
+                # Check if atom labels and masses match, if not it can't be a SEA
+                if lam_idx[i] != lam_idx[j]:
+                    continue
                 chk = True
-                for k in z:
-                    if abs(k) < self.tol:
-                        continue
-                    else:
+                for mask in lam_masks:
+                    # Check distance matrix elements for values with same atom label and mass
+                    z = np.sort(dm[i, mask]) - np.sort(dm[j, mask])
+                    if not np.all(np.abs(z) < self.tol):
                         chk = False
+                        break
                 if chk:
                     out.append((i,j))
         skip = []

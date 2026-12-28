@@ -52,16 +52,17 @@ def eckart_conditions(symtext, translational=True, rotational=True):
         rz[3 * i + 2] = (tval0 * evec[2,1] - tval1 * evec[2,0]) * smass
     t = np.vstack((x,y,z))
     t /= np.linalg.norm(t, axis=1)[:,None]
+    if natoms == 1:
+        # A single atom has no rotations, also when described by a finite subgroup of Kh
+        r = np.zeros((0, 3*natoms))
     # A linear molecule has no rotation about its axis, also when described by a finite subgroup
-    if symtext.pg.is_linear or np.isclose(evals[0], 0.0, atol=symtext.mol.tol):
-        dim = 5
+    elif symtext.pg.is_linear or np.isclose(evals[0], 0.0, atol=symtext.mol.tol):
         r = np.vstack((ry,rz)) # rx is zero
     else:
-        dim = 6
         r = np.vstack((rx,ry,rz))
     r /= np.linalg.norm(r, axis=1)[:,None]
     both = np.vstack((t,r))
-    if not np.isclose(both @ both.T,np.eye(dim)).all():
+    if not np.isclose(both @ both.T,np.eye(both.shape[0])).all():
         print(both)
         raise Exception("Eckart conditions not orthogonal")
     if translational and rotational:
@@ -152,27 +153,29 @@ def ProjectionOp(symtext, fxn_set, project_Eckart="both"):
                     for j in range(irrep.d):
                         if not np.allclose(salc[i,j,:], np.zeros(salc[i,j,:].shape), atol=salcs.tol):
                             salc[i,j,:] = project_out_Eckart(eckart_cond, salc[i,j,:])
-            # Convert complex SALCs to real
-            if symtext.complex and irrep.d==2:
-                nf =  1/np.sqrt(2)
-                new_i = nf * salc[:,0,:]+salc[:,1,:]
-                new_j = nf * (salc[:,0,:]-salc[:,1,:])/1j
-                salc[:,0,:] = new_i
-                salc[:,1,:] = new_j
+            # For an irrep joined from a complex-conjugate pair, P_00 = P_11 and P_01 = -P_10,
+            # so column j=0 already holds both partners; the other column would repeat them
+            # under the wrong partner index.
+            columns = range(1) if irrep.complex_pair else range(irrep.d)
+            # The partners in one column are scaled together, so they keep transforming into each
+            # other by the irrep matrices. Normalizing each alone would break that whenever the
+            # function set's representation is not orthogonal (e.g. polynomials under a C3), where
+            # partners from one column differ in length. Each column is scaled so its first nonzero
+            # partner is normalized; for an orthogonal representation all its partners then are.
+            # (LinearCartesian fills one partner per column, which is then simply normalized.)
+            nonzero = np.array([[not np.allclose(salc[i,j,:], 0, atol=salcs.tol) for j in range(irrep.d)]
+                                for i in range(irrep.d)])
+            column_norms = [np.linalg.norm(salc[np.argmax(nonzero[:,j]), j, :]) for j in range(irrep.d)]
             # Add SALCs to SALC object
             for i in range(irrep.d):
-                for j in range(irrep.d):
-                    if not np.allclose(salc[i,j,:], np.zeros(salc[i,j,:].shape), atol=salcs.tol):
-                        gamma = 1.0/np.linalg.norm(salc[i,j,:])
-                        salc[i,j,:] = molsym.symtools.normalize(salc[i,j,:])
+                for j in columns:
+                    if nonzero[i,j]:
+                        gamma = 1.0/column_norms[j]
+                        salc[i,j,:] = salc[i,j,:] * gamma
                         s = SALC(salc[i,j,:], irrep, equivcoord, i, j, gamma)
                         salcs.addnewSALC(s, ir)
-    if symtext.complex:
-        remove_complexity = True
-    else:
-        remove_complexity = False
     # Build convenience SALC data structures
-    salcs.finish_building(orthogonalize=orthogonalize, remove_complexity=remove_complexity)
+    salcs.finish_building(orthogonalize=orthogonalize)
     return salcs
 
 def ProjectOnObject(symtext, fxn_set, manual_proj):
@@ -231,12 +234,8 @@ def ProjectOnObject(symtext, fxn_set, manual_proj):
         #if best_irrep is not None and best_norm > 1e-6:
         if best_irrep is not None and best_norm > symtext.mol.tol:
             list_salc_ids.append(best_irrep)
-            index_for_irrep.append(r) 
-    if symtext.complex:
-        remove_complexity = True
-    else:
-        remove_complexity = False
-    salcs.finish_building(remove_complexity=remove_complexity)
+            index_for_irrep.append(r)
+    salcs.finish_building()
 
     salcs.manual_proj_irreps = list_salc_ids
     salcs.manual_proj_indices = index_for_irrep

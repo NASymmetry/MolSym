@@ -348,8 +348,9 @@ class SphericalHarmonics(FunctionSet):
         dim = irrmat[sidx,:,:].shape[0]
         new_vec = self.fxn_map[coord, sidx, :]
         #salc[:,:,:] += np.multiply((irrmat[sidx, :, :]).reshape(dim**2,1), new_vec).reshape((dim, dim, new_vec.size))
+        # Conjugated like the other function sets, so a complex irrep's SALCs transform as that irrep
         for i in range(dim):
             for j in range(dim):
-                salc[i,j,:] += irrmat[sidx,i,j] * new_vec
+                salc[i,j,:] += np.conj(irrmat[sidx,i,j]) * new_vec
         return salc
 

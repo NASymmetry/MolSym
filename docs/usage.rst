@@ -183,6 +183,47 @@ function sets, so it is conventionally set to ``None`` for internal
 coordinate, spherical harmonic, and polynomial function sets to make
 that explicit.
 
+Point groups with complex irreducible representations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Some point groups (C3, C3h, S4, T, Th, ...) have pairs of
+complex-conjugate irreducible representations, such as ``E(1)'`` and
+``E(2)'`` of C3h. By default a ``Symtext`` joins each pair into one real
+two-dimensional irreducible representation (``E'``), marked
+``complex_pair``, so its irreducible representation matrices, character
+table, and SALCs are all real. For a SALC z of ``E(2)'`` (the conjugate of
+an ``E(1)'`` SALC), sqrt(2) Re z and sqrt(2) Im z are partners 0 and 1 of
+``E'``. With this choice a pair that transforms like (x, y) has x as partner
+0 and y as partner 1, as for E of C3v:
+
+.. code-block:: python
+
+    c3h = molsym.Symtext.from_file("boric_acid.xyz")
+    [ir.symbol for ir in c3h.irreps]        # ["A'", "E'", "A''", "E''"]
+    c3h.irreps[1].complex_pair              # True
+    c3h_salcs = molsym.salcs.ProjectionOp(c3h, molsym.salcs.CartesianCoordinates(c3h))
+    [len(idx) for idx in c3h_salcs.salcs_by_irrep]   # [3, 8, 2, 2]
+
+To work with the complex irreducible representations instead, pass
+``complex_irreps=True``. ``symtext.complex`` is then ``True``, and SALCs of
+the complex irreducible representations are complex:
+
+.. code-block:: python
+
+    c3h_complex = molsym.Symtext.from_file("boric_acid.xyz", complex_irreps=True)
+    [ir.symbol for ir in c3h_complex.irreps]   # ["A'", "E(1)'", "E(2)'", "A''", "E(1)''", "E(2)''"]
+
+Either way, SALCs are labeled with the irreducible representations in
+``symtext.irreps``, and subgroups keep the parent's choice.
+
+A real symmetric operator such as a Hessian is block diagonal over
+``salcs.salcs_by_irrep``. For an irreducible representation with
+``complex_pair`` set, its block is not the identity times the block of
+partner 0, as it is for E of C3v. Ordered by partner (as
+``sort_to("blocks")`` does), it is ``[[A, K], [-K, A]]`` with ``K``
+antisymmetric, and ``K`` couples partner 0 of one copy to partner 1 of
+another.
+
 Subgroups
 ---------
 
@@ -199,6 +240,23 @@ point-group name may be given in any capitalization (``"C2"``, ``"c2"``):
     symtext.largest_D2h_subgroup().pg.str   # 'C2v', the largest subgroup of D2h
 
 Requesting a group the molecule does not have raises an exception.
+
+A group can have several subgroups with the same name: water's C2v has
+two Cs subgroups, one for the molecular plane and one for the plane that
+bisects it. ``subgroup_symtext`` picks one of them. To pick a particular
+one, give the Cartesian matrices of its symmetry operations, in the frame
+of the molecule the ``Symtext`` was built from (the identity may be left
+out):
+
+.. code-block:: python
+
+    X = water.coords                        # the molecule given to Symtext.from_molecule
+    normal = np.cross(X[1] - X[0], X[2] - X[0])
+    mirror = np.eye(3) - 2 * np.outer(normal, normal) / normal.dot(normal)
+    in_plane = symtext.subgroup_symtext("Cs", operations=[mirror])
+
+The operations must be symmetry operations of the molecule and form the
+named group, or an exception is raised.
 
 Symtexts in the input frame
 ---------------------------
@@ -221,6 +279,11 @@ that orientation, so SALCs can be used directly with the input geometry:
 
 A subgroup taken from a standard-frame ``Symtext`` can be returned to the
 input frame the same way: ``nonstandard_symtext(symtext.subgroup_symtext("C2"))``.
+
+The standard frame depends only on the geometry. Its axes follow a fixed
+sign convention, so geometries that differ only by round-off (for example,
+after a round trip through a QCSchema molecule) get the same frame and the
+same SALCs.
 
 Linear molecules
 ----------------
@@ -280,6 +343,12 @@ translations, so projecting out translations leaves no SALCs:
     len(molsym.salcs.ProjectionOp(atom, molsym.salcs.CartesianCoordinates(atom)))   # 0
     p = molsym.salcs.ProjectionOp(atom, molsym.salcs.CartesianCoordinates(atom), project_Eckart=None)
     [s.irrep.symbol for s in p.salcs]       # ['P', 'P', 'P']
+
+Every finite point group leaves an atom in place, so each is a subgroup of Kh:
+
+.. code-block:: python
+
+    atom.subgroup_symtext("D2h").pg.str     # 'D2h'
 
 Helpers for finite differences
 ------------------------------

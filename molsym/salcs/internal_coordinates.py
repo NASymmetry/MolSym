@@ -206,6 +206,7 @@ class InternalCoordinates(FunctionSet):
         """
         ic2 = self.fxn_map[coord, sidx]
         p = self.phase_map[coord, sidx]
-        salc[:,:,ic2] += (irrmat[sidx, :, :]) * p
+        # Conjugated like the other function sets, so a complex irrep's SALCs transform as that irrep
+        salc[:,:,ic2] += np.conj(irrmat[sidx, :, :]) * p
         return salc
 

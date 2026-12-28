@@ -236,23 +236,45 @@ def test_irrep_mats_characters_match_standard_frame(label):
         )
 
 
-def test_1d_irreps_are_copied_directly_not_solved():
-    # Boric acid's C3h is a complex point group where every irrep is 1D,
-    # including the E(1)/E(2) complex-conjugate pairs. 1D irrep matrices
-    # are frame-invariant by definition (a 1x1 matrix is unchanged by any
-    # similarity transform), so they should come back byte-identical to
-    # the standard-frame values rather than going through the SALC solve --
-    # which matters because running them through the solve is exactly what
-    # used to silently fail for complex point groups: remove_complexity
-    # recombines conjugate pairs into real vectors that are individually
-    # NOT group-invariant, only together as a 2D pair.
-    standard_symtext = _boric_acid_symtext()
+@pytest.mark.parametrize("complex_irreps", [False, True])
+def test_1d_irreps_are_copied_directly_not_solved(complex_irreps):
+    # Boric acid's C3h is a complex point group: its complex irreps are 1D,
+    # in complex-conjugate pairs E(1)/E(2). 1D irrep matrices are
+    # frame-invariant by definition (a 1x1 matrix is unchanged by any
+    # similarity transform), and so are the real 2D irreps joined from the
+    # pairs (the default), whose matrices are functions of the pair's
+    # characters. Both should come back identical to the standard-frame
+    # values rather than going through the SALC solve, which used to fail
+    # silently for the complex pairs.
+    mol = molsym.Molecule.from_file(TEST_DIR / "xyz" / "boric_acid_rotated.xyz")
+    standard_symtext = molsym.Symtext.from_molecule(mol, complex_irreps=complex_irreps)
     nonstandard_symtext = molsym.Symtext.nonstandard_symtext(standard_symtext, max_degree=6)
     for irrep in standard_symtext.irreps:
-        assert irrep.d == 1
+        assert irrep.d == 1 or (irrep.complex_pair and not complex_irreps)
         std_mats = np.array(standard_symtext.irrep_mats[irrep.symbol])
         nonstd_mats = np.array(nonstandard_symtext.irrep_mats[irrep.symbol])
         np.testing.assert_allclose(std_mats, nonstd_mats, atol=1e-8)
+
+    # Copying is only right if the copies are the input frame's matrices: SALCs built in
+    # that frame must transform by them. (No Eckart projection, so this depends only on the
+    # atom map and the operations, not on how symmetric the input geometry is.)
+    salcs = molsym.salcs.ProjectionOp(nonstandard_symtext, molsym.salcs.CartesianCoordinates(nonstandard_symtext),
+                                      project_Eckart=None)
+    n = nonstandard_symtext.mol.natoms
+    for h, irrep in enumerate(nonstandard_symtext.irreps):
+        sets = {}
+        for k in salcs.salcs_by_irrep[h]:
+            sets.setdefault((salcs[k].bfxn, salcs[k].j), {})[salcs[k].i] = salcs[k].coeffs
+        assert sets
+        for partners in sets.values():
+            assert sorted(partners) == list(range(irrep.d))
+            P = np.column_stack([partners[i] for i in range(irrep.d)])
+            for g, symel in enumerate(nonstandard_symtext.symels):
+                T = np.zeros((3 * n, 3 * n))
+                for a in range(n):
+                    b = nonstandard_symtext.atom_map[a, g]
+                    T[3 * b:3 * b + 3, 3 * a:3 * a + 3] = symel.rrep
+                np.testing.assert_allclose(T @ P, P @ nonstandard_symtext.irrep_mats[irrep.symbol][g], atol=1e-8)
 
 
 def test_missing_irrep_raises_runtime_error():

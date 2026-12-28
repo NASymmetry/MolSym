@@ -1,4 +1,5 @@
 import numpy as np
+import warnings
 from copy import deepcopy
 
 from molsym.salcs.spherical_harmonics import sh_rep, SphericalHarmonicFunctions
@@ -88,13 +89,21 @@ def select_dprime_partner_sets(standard_symtext, nonstandard_symtext, Q, max_l, 
 
     # 1D irreps are frame-invariant, so copy them directly instead of
     # solving -- the general solve below fails for complex-conjugate irrep pairs.
+    # So are the real irreps joined from such pairs, whose matrices are functions
+    # of the characters of the pair.
     for irrep in standard_symtext.irreps:
-        if irrep.d == 1:
+        if irrep.d == 1 or irrep.complex_pair:
             selected_dprime_mats[irrep.symbol] = list(standard_symtext.irrep_mats[irrep.symbol])
+    wanted = {ir.symbol for ir in standard_symtext.irreps}
 
     for l in range(1, max_l + 1):
+        if wanted <= selected_dprime_mats.keys():
+            break
         sh_fxns = sh_function_cls(standard_symtext, l=l)
-        salc_container = projection_op_cls(standard_symtext, sh_fxns)
+        with warnings.catch_warnings():
+            # The partner sets are QR'd below, so these SALCs need not be orthogonal
+            warnings.filterwarnings("ignore", message="SALCs for irrep .* are not orthogonal", category=UserWarning)
+            salc_container = projection_op_cls(standard_symtext, sh_fxns)
 
         salc_container.sort_to("partners")
         partner_sets = salc_container.grouped_partner_sets(salc_container.salcs)
@@ -142,10 +151,6 @@ def select_dprime_partner_sets(standard_symtext, nonstandard_symtext, Q, max_l, 
                 "Phi_std": Phi_std,
                 "Phi_prime": Phi_prime,
             }
-
-        all_symbols = {ir.symbol for ir in salc_container.irreps}
-        if all(symbol in selected_dprime_mats for symbol in all_symbols):
-            break
 
     return selected_dprime_mats, selected_info
 

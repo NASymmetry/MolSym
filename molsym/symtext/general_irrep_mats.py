@@ -41,6 +41,52 @@ class Irrep():
     idx:int # If multiple with same name ("A", "B", "E", etc.)
     sub_idx:int # index if separably degenerate
     d:int # dimension
+    # True for a real irrep made by joining a complex-conjugate pair, e.g. E' = E(1)' + E(2)' of C3h.
+    # Its two partners are the real and imaginary parts of a complex SALC (see join_complex_pairs). Unlike
+    # the partners of an ordinary degenerate irrep, a real symmetric operator (e.g. a Hessian) can couple
+    # partner 0 of one copy to partner 1 of another: its block is [[A, K], [-K, A]] with K antisymmetric,
+    # not [[A,0],[0,A]].
+    complex_pair:bool = False
+
+def join_complex_pairs(irreps, irrep_mats):
+    """
+    The irreps over the real numbers: each pair of complex-conjugate 1D irreps X(1), X(2) is
+    joined into one real 2D irrep X, in the place of X(1). Its matrices
+    D(g) = [[Re x, -Im x], [Im x, Re x]], with x(g) the character of X(1), represent
+    multiplication by x(g), so the real and imaginary parts of an X(2) function (the
+    conjugate of an X(1) function) transform as partners 0 and 1 of X. That makes a pair
+    like (x, y) partners 0 and 1 in that order, as for other 2D irreps such as E of C3v.
+    Other irreps are kept, with real matrices.
+
+    :type irreps: List[Irrep]
+    :type irrep_mats: Dict{Irrep.symbol: NumPy array of shape (nsymel, irrep.d, irrep.d)}
+    :rtype: (List[Irrep], Dict{Irrep.symbol: NumPy array of shape (nsymel, irrep.d, irrep.d)})
+    """
+    if not isinstance(irrep_mats, dict):  # e.g. D0h, whose symmetry elements are abstract
+        return irreps, irrep_mats
+    symbols = {irrep.symbol for irrep in irreps}
+    pair = lambda irrep, k: irrep.d == 1 and irrep.sub_idx == k and \
+        irrep.symbol.replace(f"({k})", f"({3 - k})") in symbols
+    real_irreps, real_mats = [], {}
+    for irrep in irreps:
+        if pair(irrep, 1):
+            symbol = irrep.symbol.replace("(1)", "")
+            x = np.asarray(irrep_mats[irrep.symbol])[:, 0, 0]
+            real_irreps.append(Irrep(symbol, irrep.idx, None, 2, complex_pair=True))
+            real_mats[symbol] = np.stack([[x.real, -x.imag], [x.imag, x.real]]).transpose(2, 0, 1)
+        elif pair(irrep, 2):
+            continue
+        else:
+            real_irreps.append(irrep)
+            if irrep.symbol not in irrep_mats:  # e.g. Kh's irreps, which have no matrices
+                continue
+            mats = irrep_mats[irrep.symbol]
+            if np.iscomplexobj(mats):
+                if not np.allclose(np.imag(mats), 0):
+                    raise ValueError(f"Irrep {irrep.symbol} has complex matrices but no complex-conjugate partner")
+                mats = np.real(mats)
+            real_mats[irrep.symbol] = mats
+    return real_irreps, real_mats
 
 def pg_to_symels(PG):
     """

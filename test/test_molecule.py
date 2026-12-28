@@ -58,3 +58,14 @@ def test_eq():
     assert molsym.Molecule.from_file(h2o_file, keep_angstrom=True) == molsym_mol
     assert molsym.Molecule.from_schema(schema) == molsym_mol
     assert molsym.Molecule.from_psi4_schema(psi_schema) == molsym_mol
+
+
+@pytest.mark.parametrize("n_deuterium, point_group", [(0, "Td"), (1, "C3v"), (2, "C2v"), (3, "C3v"), (4, "Td")])
+def test_isotopologue_point_groups(n_deuterium, point_group):
+    """Atoms are symmetry equivalent only if they have the same mass, so a D among Hs is not."""
+    methane = molsym.Molecule.from_file(os.path.join(PATH, "xyz", "methane.xyz"))
+    masses = list(methane.masses[:5 - n_deuterium]) + [2.01410177812] * n_deuterium
+    mol = molsym.Molecule(list(methane.atoms), methane.coords.copy(), masses)
+    symtext = molsym.Symtext.from_molecule(mol)
+    assert symtext.pg.str == point_group
+    assert sorted(len(sea.subset) for sea in mol.find_SEAs()) == sorted([1, 4 - n_deuterium, n_deuterium] if 0 < n_deuterium < 4 else [1, 4])
